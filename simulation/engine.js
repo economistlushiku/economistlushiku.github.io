@@ -63,7 +63,7 @@
   // ------------------------------------------------------------------ creation
   function createGame(o) {
     const cfg = Object.assign({}, DEFAULT_CFG, o.cfg || {});
-    cfg.govProvide = (Array.isArray(cfg.govProvide) ? cfg.govProvide : []).filter((k) => k in SERVICES); cfg.autoNames = !!cfg.autoNames;
+    cfg.govProvide = (Array.isArray(cfg.govProvide) ? cfg.govProvide : []).filter((k) => k in SERVICES); cfg.autoNames = !!cfg.autoNames; cfg.aiAuto = !!cfg.aiAuto;
     const n = clamp(Math.floor(o.nCountries || (o.countries ? o.countries.length : 2)), 1, 5);
     if (n === 1) cfg.closed = true;
     const ids = ['A', 'B', 'C', 'D', 'E'].slice(0, n);
@@ -475,12 +475,12 @@
       if (ind.fin && legal !== 'limited') return no('Banks, insurers and developers must be limited companies.');
       const host = a.country && s.countries[a.country] ? a.country : p.country; const H = s.countries[host]; const abroad = host !== p.country;
       if (abroad && (s.cfg.closed || s.cids.length < 2)) return no('This is a closed economy');
-      const cap = num(a.capital); const minCap = r0(ind.minCap * H.cpi / 100); // amounts in the host country's currency
+      const pd = profDisc(p, a.ind); const cap = num(a.capital); const minCap = r0(ind.minCap * H.cpi / 100 * (1 - pd.d)); // amounts in the host country's currency; professionals start for less
       if (cap < minCap) return no('Minimum capital is {x}', { x: money(minCap) + ' ' + H.currency });
       if (ind.telecom && H.tcraLicense === false) return no('Telecom licences are suspended by the regulator');
       const parent = a.parentId ? s.orgs[a.parentId] : null;
       if (a.parentId && (!parent || !parent.open || !parent.owners.includes(p.id) || parent.kind === 'inst')) return no('Choose one of your companies');
-      const fee = REG_FEES[legal] * H.cpi / 100 + (abroad ? H.immig.permit : 0);
+      const fee = REG_FEES[legal] * H.cpi / 100 * (1 - pd.fee) + (abroad ? H.immig.permit : 0);
       const gl = parent ? 0 : num(a.govLoan); const gRate = govRate(s, host);
       if (gl > 0) {
         const maxL = r0(Math.max(minCap * 3, 50e6 * H.cpi / 100));
@@ -500,7 +500,7 @@
       govIn(s, host, fee, abroad ? 'Registration & investment permits' : 'Registration fees'); NM(s).used[name.toLowerCase()] = 1;
       const kind = ind.fin || 'firm'; const owners = parent ? parent.owners.slice() : [p.id];
       const o = newOrg(s, { kind, ind: a.ind, market: ind.market || null, legal, country: host, name, owners, cash: cap, price: ind.market ? H.prices[ind.market] : 0, lendRate: H.bot.rate + (ind.micro ? 0.18 : 0.08), depRate: Math.max(0.01, H.bot.rate - 0.02), taxAuto: true, foreignOwned: abroad, parentId: parent ? parent.id : null, homeOf: p.country });
-      if (kind === 'firm') { const sp = cap * 0.6; o.cash -= sp; o.K = sp / 1e6 / (H.prices.construction / MARKETS.construction.p0); demandAdd(s, host, 'construction', sp * 0.5); demandAdd(s, host, 'goods', sp * 0.5); }
+      if (kind === 'firm') { const sp = cap * 0.6; o.cash -= sp; o.K = sp / 1e6 / (H.prices.construction / MARKETS.construction.p0) * (1 + pd.d); demandAdd(s, host, 'construction', sp * 0.5); demandAdd(s, host, 'goods', sp * 0.5); }
       owners.forEach((id) => { const q = s.players[id]; if (q && !q.owns.includes(o.id)) q.owns.push(o.id); });
       o.capIn = own; o.founder = p.id; if (ranOut && !s.cfg.autoNames && !p.isBot) adminNote(s, o); if (!p.isBot) { const own0 = s.players[owners[0]]; if (own0 && own0.id === p.id) autoSelf(s, o, p); } else o.self = { manager: p.id, specialist: p.id, worker: p.id };
       if (gl > 0) {
@@ -511,6 +511,7 @@
       p.decided = true; if (!p.job && !p.study) p.status = 'owner';
       log(s, host, p.name, 'registered {k} "{n}" ({l})', { k: ind.name, n: name, l: LEGAL_FORMS[legal] });
       news(s, host, abroad ? 'Foreign investor {p} from {c} registers {n} ({k})' : 'New company registered: {n} ({k})', { n: name, k: ind.name, p: p.name, c: s.countries[p.country].name }, 'biz');
+      if (pd.d > 0) note(s, p.id, 'As a {l} holder in {f}, you opened {n} with a professional discount: {d}% less minimum capital, {e}% off the registration fee and more equipment for your money.', { l: LEVELS[pd.lv], f: FIELDS[pd.f], n: name, d: Math.round(pd.d * 100), e: Math.round(pd.fee * 100) }, 'biz');
       return ok(abroad ? '{n} is registered in {h} as a foreign investment.' : '{n} is registered.', { n: name, h: H.name });
     },
     joinOrg(s, p, a) {
@@ -805,11 +806,12 @@
     ap.status = 'hired';
     if (o.kind === 'inst') {
       const used = o.staff.map((e) => e.role); const role = j.role != null ? j.role : [0, 1, 2, 3, 4].find((r) => !used.includes(r));
-      const w = ap.gradeA ? r0(j.wage * 1.1) : j.wage; o.staff.push({ pid: q.id, role, wage: w, since: s.day }); q.member = o.id;
+      const w = Math.max(ap.gradeA ? r0(j.wage * 1.1) : j.wage, q.isBot ? 0 : publicWage(s, o.country, q.edu.level, role)); o.staff.push({ pid: q.id, role, wage: w, since: s.day }); q.member = o.id;
       q.job = { orgId: o.id, wage: w, title: INST[o.inst].roles[role].t, role, since: s.day, inst: o.inst, gradeA: !!ap.gradeA, earned: 0, commute: 0 };
       news(s, o.country, '{n} appointed {t}, {o}', { n: q.name, t: INST[o.inst].roles[role].t, o: o.name }, 'policy');
     } else {
-      const w = ap.gradeA ? r0(j.wage * 1.1) : j.wage; o.staff.push({ pid: q.id, role: j.role, wage: w, since: s.day, arrears: 0 });
+      const w0 = ap.gradeA ? r0(j.wage * 1.1) : j.wage; const fl = j.kind === 'prof' ? eduFloor(s, q, o.country) : 0; const w = Math.max(w0, fl); o.staff.push({ pid: q.id, role: j.role, wage: w, since: s.day, arrears: 0 });
+      if (w > w0 && !q.isBot) o.owners.forEach((id) => note(s, id, '{n} holds a {l}, so the salary at {o} follows the pay scale: {x}/month.', { n: q.name, l: LEVELS[q.edu.level], o: o.name, x: money(w) }, 'biz'));
       q.job = { orgId: o.id, wage: w, title: j.title, role: j.role, since: s.day, gradeA: !!ap.gradeA, earned: 0, commute: 0 };
     }
     q.status = 'employed'; q.decided = true; j.slots -= 1; if (j.slots <= 0) j.open = false;
@@ -979,6 +981,7 @@
   function decideCase(s, k, guilty, by, jailDays, fine) {
     k.status = 'decided'; k.verdict = guilty ? 'guilty' : 'not guilty'; k.decidedBy = by || 'Court'; const C = s.countries[k.country];
     if (k.kind === 'paycut' && k.accusedType === 'org') paycutVerdict(s, k, guilty);
+    if (k.kind === 'family') { famVerdict(s, k, guilty); return; }
     if (!guilty) { if (k.accusedType === 'player') note(s, k.accused, 'Court verdict: NOT GUILTY of {c}.', { c: k.crime }, 'law'); news(s, k.country, '{n} found not guilty of {c}', { n: k.accusedName, c: k.crime }, 'law'); return; }
     C.convictions += 1;
     if (k.accusedType === 'org') {
@@ -1314,7 +1317,7 @@
         const G = s.cfg; const b = (v) => v === true || v === 'true' || v === '1' || v === 1 || v === 'on';
         if (a.startCash != null && a.startCash !== '') G.startCash = clamp(numf(a.startCash), 100000, 1e12);
         if (a.maxPerCountry != null && a.maxPerCountry !== '') G.maxPerCountry = clamp(Math.round(numf(a.maxPerCountry)), 1, 1000);
-        ['temptations', 'autopilot', 'citizenSupply', 'allowReset', 'approve', 'autoNames'].forEach((k) => { if (k in a) G[k] = b(a[k]); });
+        ['temptations', 'autopilot', 'citizenSupply', 'allowReset', 'approve', 'autoNames', 'aiAuto'].forEach((k) => { if (k in a) G[k] = b(a[k]); });
         if (a.govProvide != null) { G.govProvide = (Array.isArray(a.govProvide) ? a.govProvide : String(a.govProvide).split(',')).map((x) => String(x).trim()).filter((k) => k in SERVICES); s.cids.forEach((c) => { s.countries[c]._cov = null; }); }
         if (a.deathMode) G.deathMode = a.deathMode === 'revive' ? 'revive' : 'heir';
         if (a.timeLeft != null && a.timeLeft !== '') { const m = numf(a.timeLeft); if (s.phase === 'lobby' || s.phase === 'setup') G.durationMin = Math.max(0, m); else if (m <= 0) { s.endsAt = null; G.durationMin = 0; } else { s.endsAt = (s.phase === 'paused' ? s.pausedAt : now) + m * 60000; if (s.phase === 'ended') { s.phase = 'running'; s.lastTickAt = now; s.endedAt = null; } } }
@@ -1460,7 +1463,7 @@
     Object.values(s.offers).forEach((o) => { if (o.status === 'open' && s.day > o.expires) o.status = 'expired'; });
     if (monthEnd) s.cids.forEach((c) => { const C = s.countries[c]; C.gov.lastRevM = C.gov.revM; C.gov.lastExpM = C.gov.expM; C.gov.revM = {}; C.gov.expM = {}; C.pop.forEach((id) => { const p = s.players[id]; p.lastSpentM = p.spentM; p.spentM = {}; p.lastIncomeM = p.incomeM; p.incomeM = 0; p.lastWork = { gigM: r0(p.earnGigM || 0), gigCommuteM: r0(p.gigCommuteM || 0), cjEarnM: r0(p.cjEarnM || 0) }; p.earnGigM = 0; p.gigCommuteM = 0; p.cjEarnM = 0; }); publishStats(s, c); });
     if (s.day % 7 === 0) recordHist(s, false);
-    booksDaily(s); trackNetWorth(s); aiJoinDaily(s); leads48Daily(s); deals48Daily(s); officesDaily(s); ai412Daily(s); if (monthEnd) monthArchive(s);
+    booksDaily(s); trackNetWorth(s); aiJoinDaily(s); leads48Daily(s); deals48Daily(s); officesDaily(s); ai412Daily(s); aiReqDaily(s); famDaily(s); if (monthEnd) monthArchive(s);
   }
 
   function shocksDaily(s, c) {
@@ -1494,7 +1497,8 @@
       ready.forEach((p, i) => {
         if (i < k) {
           const part = p.applied.part; const L = COURSE[lv]; const k = part ? 1.5 : 1;
-          p.study = { level: lv, field: p.applied.field, part, start: s.day, len: r0(L.len * k), wins: L.wins.map((w) => [s.day + r0(w[0] * k), s.day + r0(w[1] * k)]), daysLeft: r0(L.len * k), exams: [], heslb: p.applied.heslb, paid2: false };
+          p.study = { level: lv, field: p.applied.field, part, start: s.day, len: r0(L.len * k), wins: L.wins.map((w) => [s.day + r0(w[0] * k), s.day + r0(w[1] * k)]), daysLeft: r0(L.len * k), exams: [], heslb: p.applied.heslb, paid2: false, scholar: p.scholarFor === lv };
+          if (p.scholarFor === lv) { p.scholarFor = null; note(s, p.id, 'Your government scholarship pays the full tuition for this {l}.', { l: LEVELS[lv] }, 'edu'); }
           if (!part && p.job) release(s, p.id, null); if (!part) p.status = 'student';
           p.study.stipend = p.applied && p.applied.stipend || 0; p.study.tLoan = p.applied && p.applied.tLoan != null ? p.applied.tLoan : null; p.applied = null; if (chargeFees(s, p)) { note(s, p.id, 'Admitted: {l} in {f}{m}!', { l: LEVELS[lv], f: FIELDS[p.study.field], m: part ? ' (evening programme)' : '' }, 'edu'); eduLog(s, p, 'Admitted to {l} in {f}', { l: LEVELS[lv], f: FIELDS[p.study.field] }); }
         } else { note(s, p.id, 'Not admitted this intake (only {k} seats). Reapply next intake or look for work.', { k }, 'edu'); p.applied = null; if (!p.job && !p.owns.length) p.status = 'seeking'; }
@@ -1504,7 +1508,7 @@
     C.univ.nextIntake = s.day === 0 ? 10 : s.day + 15;
   }
   function chargeFees(s, p) {
-    const C = s.countries[p.country]; const fee = PROG[p.study.level].fee / 2 * C.cpi / 100; const sub = fee * C.fiscal.eduSubsidy; let due = fee - sub;
+    const C = s.countries[p.country]; const fee = PROG[p.study.level].fee / 2 * C.cpi / 100; const sub = p.study.scholar ? fee : fee * C.fiscal.eduSubsidy; let due = fee - sub;
     let loan = 0; if (p.study.heslb) { const cap = due * clamp(Math.max(C.edu.loanCover, 0.5), 0, 1) * clamp(budgetFactor(s, p.country, 'heslb'), 0.5, 1); loan = p.study.tLoan != null ? Math.min(p.study.tLoan, due, Math.max(cap, due * 0.5)) : (p.study.level <= 2 ? cap : 0); due -= loan; p.heslb += loan; govOut(s, p.country, loan, 'Student loans'); }
     const paid = pay(s, p, due); spend(p, 'fees', paid); govOut(s, p.country, sub, 'Tuition subsidy'); govIn(s, p.country, (paid + sub + loan) * 0.3, 'University fees');
     if (paid < due - 1) { eduLog(s, p, 'Discontinued: could not pay fees of {x}', { x: money(due) }); note(s, p.id, 'You could not pay your fees ({x}) and were discontinued. Apply for a student loan next time.', { x: money(due) }, 'edu'); p.study = null; p.status = p.job ? 'employed' : 'seeking'; return false; }
@@ -1546,6 +1550,7 @@
     note(s, p.id, 'Congratulations! You graduated: {l} in {f}, {c}.', { l: LEVELS[st.level], f: FIELDS[st.field], c: cls }, 'edu');
     if (gpa >= GRADE_A && !p.isBot) note(s, p.id, 'Grade A! With an A you get jobs without an interview and a 10% grade allowance.', null, 'edu');
     if (cls === 'First Class') news(s, p.country, 'Top graduate: {n} earns a First Class {l} in {f}', { n: p.name, l: LEVELS[st.level], f: FIELDS[st.field] }, 'edu');
+    afterGraduate(s, p, st, cls);
   }
 
   // ---- institutions: vacancies, appointments, caretaker rules, ministry effects
@@ -2035,7 +2040,7 @@
     const C = s.countries[c];
     C.pop.forEach((id) => {
       const p = s.players[id];
-      if (p.jail > 0) { p.jail -= 1; if (p.jail === 0) { p.status = 'seeking'; note(s, id, 'You have been released from prison.', null, 'law'); } }
+      if (p.jail > 0) { p.jail -= 1; if (p.jail === 0) { p.status = p.job ? 'employed' : p.study ? 'student' : p.owns.length ? 'owner' : 'seeking'; note(s, id, 'You have been released from prison.', null, 'law'); } }
       if (!p.hospital && p.health < 15 && !p.jail) { p.hospital = true; if (p.job && !p.isBot) { /* keeps job while in hospital */ } note(s, id, 'You collapsed and were admitted to hospital. Daily fees apply.', null, 'health'); }
       if (p.hospital) {
         p.hospD = (p.hospD || 0) + 1; if (p.hospD > MONTH && p.job) release(s, p.id, 'You were dismissed after more than a month in hospital.');
@@ -2049,7 +2054,7 @@
       if (p.health <= 0) die(s, p);
       // wellbeing
       const a = p.afford == null ? 1 : p.afford; const fd = FOOD[p.food], tr = TRANSPORT[effTr(s, p)], lf = LIFE[p.life];
-      const homeW = p.home === 'family' ? -8 : s.houses[p.home] ? HOUSE[s.houses[p.home].type].w : p.home && p.home.startsWith('state:') ? HOUSE[p.home.split(':')[1]].w : 0;
+      const homeW = p.home === 'family' ? -8 - (p.fam && p.fam.since != null ? Math.min(10, Math.floor((s.day - p.fam.since) / MONTH) * 1.5) : 0) : s.houses[p.home] ? HOUSE[s.houses[p.home].type].w : p.home && p.home.startsWith('state:') ? HOUSE[p.home.split(':')[1]].w : 0;
       const sl = p.sleep || SLEEP0; let target = 45 + 25 * Math.min(a, 1) + fd.w * 0.5 + tr.w + lf.w + homeW - 3 * (p.gapN || 0) + (p.helpD === s.day ? 4 : 0) - (sl < SLEEP0 ? 2 * (SLEEP0 - sl) : sl > 10 ? 2 : 0) + (p.job || p.study || p.owns.length ? 10 : -6) + (p.health - 70) * 0.3 - (p.jail ? 25 : 0) - (p.hospital ? 15 : 0);
       p.wellbeing = clamp(p.wellbeing + 0.05 * (clamp(target, 0, 100) - p.wellbeing), 0, 100);
       if (p.bundle && p.bundle.until <= s.day && p.autoBundle && p.providerId) { const r = ACTIONS.buyBundle(s, p, { providerId: p.providerId, scope: p.bundle.scope, period: p.bundle.period, auto: true }, C); if (!r.ok) p.autoBundle = false; }
@@ -2411,7 +2416,7 @@
         o.owners.forEach((id) => { const q = s.players[id]; if (!q) return; if (q.bankId && s.orgs[q.bankId] && s.orgs[q.bankId].open) { q.deposit += each * xr(s, o.country, q.country); s.orgs[q.bankId].cash += each; bankTx(s, q, each, 'Profit share from {o}', { o: o.name }, 'in'); } else q.cash += each * xr(s, o.country, q.country); earn(q, 'profit share', each * xr(s, o.country, q.country)); note(s, id, 'Your manager {m} sent you {x}: {p}% of the profit of {o}. The rest stays in the business as reinvestment.', { m: mp.name, x: money(each), p: Math.round(share * 100), o: o.name }, 'biz'); }); }
     }
     if (o.cash < need && !Object.values(s.moneyReqs || {}).some((r) => r.orgId === o.id && r.status === 'pending')) {
-      s.moneyReqs = s.moneyReqs || {}; const id = nid(s, 'mr'); const amt = r0((need - o.cash) * 1.1 / 1000) * 1000;
+      s.moneyReqs = s.moneyReqs || {}; const id = nid(s, 'mr'); const amt = Math.max(1000, Math.ceil((need - o.cash) * 1.1 / 1000) * 1000);
       s.moneyReqs[id] = { id, orgId: o.id, by: mp.id, amount: amt, day: s.day, due: s.day + 3 * MONTH, status: 'pending' };
       o.owners.forEach((q) => note(s, q, '{m}, the manager of {o}, asks you for {x} to cover next month\'s costs. Answer on your Home tab. If you do not answer within 3 months the company is taken to court and may be dissolved.', { m: mp.name, o: o.name, x: money(amt) }, 'biz'));
     }
@@ -2519,6 +2524,8 @@
     const ins = orgsOf(s, p.country, (o) => o.kind === 'insurer').sort((a, b) => a.healthPremium - b.healthPremium)[0];
     if (!p.healthPolicy && ins && wealth > 400000) add('health', 'You have no health insurance. {o} offers cover for {x} a month and pays 80% of hospital bills. Buy cover?', { o: ins.name, x: money(ins.healthPremium) }, [{ k: 'buy', l: 'Buy health cover' }, { k: 'skip', l: 'Take the risk' }], 'skip');
     if (wealth > 300000) { const x = r0(clamp(wealth * 0.03, 20000, 400000) / 1000) * 1000; add('family', 'Relatives in the village ask you for {x} to pay school fees and a hospital bill.', { x: money(x), amt: x }, [{ k: 'give', l: 'Send the money' }, { k: 'part', l: 'Send half' }, { k: 'refuse', l: 'Refuse politely' }], 'refuse'); }
+    if (wealth > 500000) { const x = r0(clamp(wealth * 0.02, 30000, 500000) / 1000) * 1000; add('wedding', 'A friend\'s wedding committee asks you for a contribution (michango) of {x}. Guests who give are honoured at the wedding.', { x: money(x), amt: x }, [{ k: 'give', l: 'Contribute in full' }, { k: 'part', l: 'Give half' }, { k: 'refuse', l: 'Say you have nothing this month' }], 'refuse'); }
+    if (wealth > 200000 && p.job && rng(s) < 0.5) { const x = r0(clamp(wealth * 0.01, 20000, 200000) / 1000) * 1000; add('funeral', 'A colleague lost a parent. The office is collecting a funeral contribution (rambirambi); most people give about {x}.', { x: money(x), amt: x }, [{ k: 'give', l: 'Give {x}', p: { x: money(x) } }, { k: 'refuse', l: 'Give nothing' }], 'refuse'); }
     if (!p.owns.length && !(p.study && !p.study.part)) { const opts = ['farm', 'retail', 'restaurant', 'transport'].filter((k) => IND[k] && wealth >= IND[k].minCap + REG_FEES.sole + 200000); if (opts.length) add('start', 'You have {x}. A friend says small businesses in {c} are doing well. Start your own business?', { x: money(wealth), c: C.name }, opts.slice(0, 2).map((k) => ({ k: 'start:' + k, l: 'Start a {i} business with {m}', p: { i: IND[k].name, m: money(IND[k].minCap) } })).concat([{ k: 'no', l: 'Not now' }]), 'no'); }
     if (!p.edu.awards.length && !p.study && !p.applied) { if (hasSchool(p, 'csee')) add('study', 'Employers prefer workers with a certificate. A Diploma takes 2 years and a student loan can pay the fees.', {}, [{ k: 'study', l: 'Apply to university', tab: 'study' }, { k: 'no', l: 'Keep working' }], 'no'); else if (!schoolOf(p).sec) add('study', 'Without a secondary school certificate you cannot go to university. Evening classes prepare you for the CSEE in about four months.', {}, [{ k: 'study', l: 'Go to the school examinations', tab: 'study' }, { k: 'no', l: 'Keep working' }], 'no'); }
     const better = s.cids.filter((c) => c !== p.country).map((c) => s.countries[c]).filter((X) => X.labour.minWage / X.fx > C.labour.minWage / C.fx * 1.25)[0];
@@ -2534,7 +2541,7 @@
       if (o.cash > 10e6) add('cash', '{o} has {x} in cash. What should the company do with it?', { o: o.name, x: money(o.cash) }, [{ k: 'dividend', l: 'Pay owners a dividend (20%)' }].concat(o.kind === 'firm' ? [{ k: 'invest', l: 'Buy equipment (25%)' }] : []).concat([{ k: 'keep', l: 'Keep it in the company' }]), 'keep', o.id);
       const due = o.dues.reduce((a, d) => a + d.amount, 0) + o.penalties;
       if (due > 0 && o.cash < due) add('tax', '{o} owes {x} in taxes but has only {c} in cash.', { o: o.name, x: money(due), c: money(o.cash) }, [{ k: 'fund', l: 'Put in my own money' }, { k: 'loan', l: 'Borrow from the bank' }, { k: 'wait', l: 'Wait (penalties grow)' }], 'wait', o.id);
-      if (!mgrOf(s, o) && (p.job || p.owns.length > 1 || p.study) && !Object.values(s.jobs).some((j) => j.orgId === o.id && j.open && j.role === 'manager')) add('manager', 'You are busy and {o} needs daily attention. Hire a general manager who can run it for you?', { o: o.name }, [{ k: 'agency', l: 'Hire an experienced manager through an agency' }, { k: 'post', l: 'Advertise the job to other players' }, { k: 'no', l: 'I will run it myself' }], 'no', o.id);
+      if (!mgrOf(s, o) && (p.job || p.owns.length > 1 || p.study) && !Object.values(s.jobs).some((j) => j.orgId === o.id && j.open && j.role === 'manager')) add('manager', 'You are busy and {o} needs daily attention. Hire a general manager who can run it for you?', { o: o.name }, [{ k: 'agency', l: 'Ask for an AI manager (starts in 3 days if no player is hired)' }, { k: 'post', l: 'Advertise the job to other players' }, { k: 'no', l: 'I will run it myself' }], 'no', o.id);
     });
     return L;
   }
@@ -2560,6 +2567,7 @@
       case 'save': if (k === 'deposit') { const b = bestBank(s, p.country); return A({ type: 'deposit', bankId: b.id, amount: r0(p.cash / 2) }); } if (k === 'spend') { const x = r0(p.cash * 0.1); pay(s, p, x); demandAdd(s, p.country, 'hospitality', x * 0.6); demandAdd(s, p.country, 'goods', x * 0.4); p.wellbeing = clamp(p.wellbeing + 6, 0, 100); return ok('You spent {x} on a better life. Wellbeing rises.', { x: money(x) }); } return ok('You keep your money as cash. Inflation reduces its value.');
       case 'food': if (k === 'cheap') { p.food = 'cheap'; return ok('You switched to cheaper food. Your health may suffer over time.'); } if (k === 'transport') { p.transport = 'walk'; return ok('You now walk to save money.'); } return ok('You keep your current food.');
       case 'health': if (k === 'buy') { const ins = orgsOf(s, p.country, (x) => x.kind === 'insurer').sort((a, b) => a.healthPremium - b.healthPremium)[0]; return ins ? A({ type: 'buyHealth', insurerId: ins.id }) : no('No insurer'); } return ok('You stay uninsured.');
+      case 'wedding': case 'funeral': { const x = k === 'give' ? d.p.amt : k === 'part' ? r0(d.p.amt / 2) : 0; p.helpAsk = (p.helpAsk || 0) + 1; if (x) { const paid = pay(s, p, x); p.helpYes = (p.helpYes || 0) + (k === 'give' ? 1 : 0.6); p.given = (p.given || 0) + paid; demandAdd(s, p.country, d.kind === 'wedding' ? 'hospitality' : 'food', paid * 0.7); demandAdd(s, p.country, 'transport', paid * 0.3); p.wellbeing = clamp(p.wellbeing + (k === 'give' ? 5 : 2), 0, 100); return ok(d.kind === 'wedding' ? 'You contributed {x}. Your name was read out with thanks at the wedding.' : 'You gave {x}. The family thanked the office for standing with them.', { x: money(paid) }); } p.wellbeing = clamp(p.wellbeing - 3, 0, 100); return ok(d.kind === 'wedding' ? 'You gave nothing. People noticed your name was missing from the list.' : 'You gave nothing. Some colleagues are cold towards you.'); }
       case 'family': { const x = k === 'give' ? d.p.amt : k === 'part' ? r0(d.p.amt / 2) : 0; p.helpAsk = (p.helpAsk || 0) + 1; if (x) { const paid = pay(s, p, x); p.helpYes = (p.helpYes || 0) + (k === 'give' ? 1 : 0.6); p.given = (p.given || 0) + paid; p.givenFam = (p.givenFam || 0) + paid; demandAdd(s, p.country, 'food', paid * 0.6); demandAdd(s, p.country, 'retail', paid * 0.4); p.wellbeing = clamp(p.wellbeing + (k === 'give' ? 6 : 3), 0, 100); return ok('You sent {x} to your relatives. Your family is grateful.', { x: money(paid) }); } p.wellbeing = clamp(p.wellbeing - 4, 0, 100); return ok('You refused. Your relatives are disappointed.'); }
       case 'start': if (k.startsWith('start:')) { const ind = k.slice(6); if (!IND[ind]) return no('Unknown'); return A({ type: 'startOrg', ind, legal: 'sole', name: (freeNames(s, ind, p.country)[0] || ''), capital: IND[ind].minCap }); } return ok('You decided not to start a business now.');
       case 'study': return ok(k === 'study' ? 'Open the Study tab to choose a programme and take the entrance test.' : 'You keep working.');
@@ -2923,6 +2931,117 @@
     if (n) { s.seq += 1; s._cjI = null; (c ? [c] : s.cids).forEach((x) => news(s, x, 'All AI citizens have left {c}. From now on the citizens run their own economy.', { c: s.countries[x].name }, 'policy')); log(s, c || s.cids[0], 'Administrator', why || 'AI citizens removed', null); }
     return n;
   }
+  // ---- 4.13: education pays: pay scale, professional start-up discount, a place to go after graduating
+  const DISC_LV = [0, 0.15, 0.25, 0.3, 0.35];
+  function eduFloor(s, q, c) { const lv = (q && q.edu && q.edu.level) || 0; return lv ? mktWage(s.countries[c], lv) : 0; }
+  function profDisc(p, ind) {
+    const I = IND[ind]; let best = { d: 0, fee: 0, lv: 0, f: null }; if (!I || !p || !p.edu) return best;
+    (p.edu.awards || []).forEach((w) => { const fit = (I.fit || {})[w.field] || 0; const d = fit >= 0.9 ? DISC_LV[w.level] : fit >= 0.6 ? DISC_LV[w.level] / 2 : 0; if (d > best.d) best = { d, fee: fit >= 0.9 ? 0.5 : 0.25, lv: w.level, f: w.field }; });
+    return best;
+  }
+  const gradFits = (o, f) => (fitOf(o)[f] || 0) >= 0.8;
+  function afterGraduate(s, p, st, cls) {
+    if (cls === 'First Class' && st.level < 4) { p.scholarFor = st.level + 1; note(s, p.id, 'First Class! The government offers you a full scholarship for a {l}. Apply in Study.', { l: LEVELS[st.level + 1] }, 'edu', { tab: 'study' }); }
+    if (p.isBot) return; const c = p.country; const lv = p.edu.level, f = p.edu.field;
+    // a pay rise for an employee who earned a higher qualification
+    if (p.job) { const o = s.orgs[p.job.orgId]; const e = o && o.staff.find((x) => x.pid === p.id);
+      if (o && e) { const fl = o.kind === 'inst' ? publicWage(s, o.country, lv, e.role) : (FIRM_ROLES[e.role] || {}).kind === 'prof' ? eduFloor(s, p, o.country) : 0;
+        if (fl > e.wage) { e.wage = fl; p.job.wage = fl; note(s, p.id, 'Your new {l} raised your salary at {o} to {x}/month.', { l: LEVELS[lv], o: o.name, x: money(fl) }, 'job'); o.owners.forEach((id) => note(s, id, '{n} earned a {l}. By the pay scale, the salary at {o} rose to {x}/month.', { n: p.name, l: LEVELS[lv], o: o.name, x: money(fl) }, 'biz')); } } }
+    if (p.job && (p.job.inst || (FIRM_ROLES[p.job.role] || {}).kind === 'prof')) return;
+    // make sure a graduate has a place to go: a company in the field posts a graduate post
+    const fits = (j) => j.open && j.country === c && j.kind === 'prof' && (j.minLevel || 0) <= lv && (j.field === f || (s.orgs[j.orgId] && gradFits(s.orgs[j.orgId], f)));
+    if (Object.values(s.jobs).some(fits)) { note(s, p.id, 'Graduate vacancies in {f} are open now. See Jobs, or open a business in your field at a professional discount.', { f: FIELDS[f] }, 'job', { tab: 'jobs' }); return; }
+    const cand = orgsOf(s, c, (o) => o.open && o.kind !== 'inst' && !o.system && o.owners.length && o.owners.every((x) => s.players[x] && s.players[x].isBot) && gradFits(o, f) && o.staff.length + openSlots(s, o) < 5)
+      .sort((a, b) => (fitOf(b)[f] || 0) - (fitOf(a)[f] || 0) || b.cash - a.cash)[0];
+    if (cand) { const wage = eduFloor(s, p, c); const id = nid(s, 'j'); s.jobs[id] = { id, orgId: cand.id, country: c, role: 'specialist', kind: 'prof', title: ('Graduate ' + FIELDS[f] + ' officer').slice(0, 40), wage, minLevel: lv, field: f, slots: 1, open: true, day: s.day, grad: true }; s._joI = null;
+      note(s, p.id, 'A place for you: {o} is hiring a graduate {f} officer at {x}/month. Apply in Jobs.', { o: cand.name, f: FIELDS[f], x: money(wage) }, 'job', { tab: 'jobs' }); return; }
+    note(s, p.id, 'No company in {f} is hiring yet. Open your own business in the field at a professional discount, study further, or apply to public institutions in Jobs.', { f: FIELDS[f] }, 'job', { tab: 'biz' });
+  }
+
+  // ---- 4.13: living with relatives is free but not for ever: contributions, incidents, an ultimatum, then a framed court case
+  const FAM_GRACE = 30; // days before relatives start asking for a contribution
+  const FAM_INC = [
+    ['chores', 'Your relatives make you do the house chores and run their errands every evening. You sleep less and feel used.'],
+    ['borrow', 'A cousin "borrowed" {x} from your wallet and says he will repay when he can.'],
+    ['things', 'Your phone charger, shoes and clothes disappeared in the crowded house. Replacing them cost {x}.'],
+    ['insult', 'An uncle shamed you in front of guests for still living in his house at your age.'],
+    ['sick', 'Ten people share two rooms. You caught the flu that is going round the house.'],
+    ['guests', 'Relatives from the village arrived and you were moved to sleep on the floor of the sitting room.'],
+  ];
+  function famAskAmt(s, p) { const C = s.countries[p.country]; return Math.max(r0(60000 * C.cpi / 100 / 1000) * 1000, Math.min(r0((p.lastIncomeM || 0) * 0.15 / 1000) * 1000, 800000)); }
+  function famDaily(s) {
+    if (s.phase !== 'running') return;
+    Object.values(s.players).forEach((p) => {
+      if (p.isBot || p.removed) return; const F = p.fam || (p.fam = { since: null, t: 0 });
+      if (p.home !== 'family') { if (F.since != null) { F.since = null; F.ask = null; F.warn = null; F.t = Math.max(0, F.t - 30); } return; }
+      if (pupil(p) || p.jail > 0 || p.moving || p.hospital) return;
+      if (F.since == null) { F.since = s.day; F.frameAt = s.day + 150 + Math.floor(rng(s) * 61); F.t = Math.max(F.t || 0, F.ban && s.day < F.ban ? 60 : 0); note(s, p.id, 'Your relatives take you in, but not for ever. After a month they will ask you to contribute, and after about five to seven months they want you out. Rent a room or build a house before then.', null, 'home', { tab: 'life' }); return; }
+      const stay = s.day - F.since; if (stay < FAM_GRACE) return;
+      const stud = p.study && !p.study.part; const idle = !p.job && !p.owns.length && !p.study; const rich = p.cash + p.deposit > 5e6;
+      F.t = clamp(F.t + (0.25 + (idle ? 0.25 : 0) + (rich ? 0.3 : 0)) * (stud ? 0.5 : 1), 0, 100);
+      // a monthly contribution
+      if (F.ask && s.day > F.ask.due) { F.t = clamp(F.t + 15, 0, 100); p.wellbeing = clamp(p.wellbeing - 5, 0, 100); note(s, p.id, 'You did not give your relatives the {x} they asked for. The house is angry with you.', { x: money(F.ask.amt) }, 'home'); F.ask = null; }
+      if (!F.ask && stay % MONTH === 0) { const amt = famAskAmt(s, p); F.ask = { amt, due: s.day + 5 }; note(s, p.id, 'Your relatives ask you for {x} this month for food, water and electricity. Answer on the Home page within 5 days.', { x: money(amt) }, 'home', { tab: 'home' }); }
+      // incidents in a crowded house, more often when tension is high
+      if (stay >= 2 * MONTH && s.day % 7 === (p.id.length % 7) && rng(s) < 0.25 + F.t / 200) {
+        const [k, t] = pick(s, FAM_INC); let x = 0;
+        if (k === 'borrow') { x = r0(Math.min(Math.max(0, p.cash) * 0.06, 300000 * s.countries[p.country].cpi / 100)); if (x < 1000) return; p.cash -= x; spend(p, 'family', x); demandAdd(s, p.country, 'food', x); }
+        else if (k === 'things') { x = r0(Math.min(Math.max(0, p.cash) * 0.04, 150000 * s.countries[p.country].cpi / 100)); if (x < 1000) return; p.cash -= x; spend(p, 'goods', x); demandAdd(s, p.country, 'retail', x); }
+        else if (k === 'chores') { p.health = clamp(p.health - 3, 0, 100); p.wellbeing = clamp(p.wellbeing - 3, 0, 100); }
+        else if (k === 'sick') p.health = clamp(p.health - 8, 0, 100);
+        else p.wellbeing = clamp(p.wellbeing - (k === 'insult' ? 8 : 5), 0, 100);
+        F.last = { k, d: s.day, x }; note(s, p.id, t, { x: money(x) }, 'home', { tab: 'life' });
+      }
+      // the ultimatum, then the frame-up
+      if (!F.warn && s.day >= F.frameAt) { F.warn = s.day + 10; note(s, p.id, 'Your relatives give you 10 days to leave. If you are still in their house on {d}, they say they will go to the police.', { d: { day: F.warn } }, 'home', { tab: 'life' }); news(s, p.country, 'Family quarrel: relatives order {n} out of their house', { n: p.name }, 'social'); }
+      if (F.warn && s.day >= F.warn && !F.framed) famFrame(s, p);
+    });
+  }
+  function famFrame(s, p) {
+    const F = p.fam; const C = s.countries[p.country]; const theft = rng(s) < 0.45;
+    const comp = Math.max(1.1e6, r0((1.2e6 + rng(s) * 1.8e6) * C.cpi / 100 / 1000) * 1000); const jd = 10 + Math.floor(rng(s) * 11);
+    F.framed = s.day; F.ban = s.day + 90; F.ask = null;
+    fileCase(s, p.country, { kind: 'family', sub: theft ? 'theft' : 'trespass', accusedType: 'player', accused: p.id, accusedName: p.name, crime: theft ? 'Theft of household property from relatives (accused by the family)' : 'Refusing to leave relatives\' home (trespass)', sev: 1, evidence: 0.75, gain: 0, comp, jailD: jd, filedBy: 'Relatives' });
+    note(s, p.id, theft ? 'Your relatives went to the police and accuse you of stealing from their house. If the court finds you guilty you must pay them {x}. They also changed the locks.' : 'Your relatives went to the police and accuse you of trespassing in their house. If the court finds you guilty you go to prison for {j} days. They also changed the locks.', { x: money(comp), j: jd }, 'law', { tab: 'home' });
+    famOut(s, p);
+  }
+  // thrown out: an emergency room from the Housing Corporation, if you can pay for it
+  function famOut(s, p) {
+    if (p.home !== 'family') return; const r = actInner(s, p.id, { type: 'chooseHome', houseId: 'state', htype: 'room' });
+    if (r && r.ok) note(s, p.id, 'You had to leave your relatives\' home. The Housing Corporation gave you a room at its rent. Your relatives will not take you back before {d}.', { d: { day: p.fam.ban } }, 'home', { tab: 'life' });
+    else { p.fam.since = s.day - FAM_GRACE; p.fam.warn = null; p.fam.framed = null; p.fam.frameAt = s.day + 60; p.fam.t = 80; note(s, p.id, 'You could not pay for a room, so you are back on your relatives\' floor. They are furious: rent or build a house as soon as you can.', null, 'home', { tab: 'life' }); }
+  }
+  function famVerdict(s, k, guilty) {
+    const p = s.players[k.accused]; if (!p) return; const C = s.countries[k.country];
+    if (!guilty) { note(s, p.id, 'Court verdict: NOT GUILTY of {c}. Your relatives still do not want you back.', { c: k.crime }, 'law'); news(s, k.country, '{n} found not guilty of {c}', { n: p.name, c: k.crime }, 'law'); return; }
+    C.convictions += 1; p.record.push({ crime: k.crime, day: s.day });
+    if (k.sub === 'theft') {
+      const paid = pay(s, p, k.comp); p.givenFam = (p.givenFam || 0) + paid; demandAdd(s, k.country, 'food', paid * 0.6); demandAdd(s, k.country, 'retail', paid * 0.4);
+      if (paid < k.comp - 1) { const d = 10 + Math.floor(rng(s) * 6); famJail(s, p, d); note(s, p.id, 'Court verdict: GUILTY. You paid your relatives {x} but could not pay the rest, so you go to prison for {d} days.', { x: money(paid), d }, 'law'); }
+      else note(s, p.id, 'Court verdict: GUILTY of {c}. You must pay your relatives {x}.', { c: k.crime, x: money(paid) }, 'law');
+      news(s, k.country, '{n} ordered to pay relatives {x} for theft', { n: p.name, x: money(paid) }, 'law');
+    } else { famJail(s, p, k.jailD || 15); note(s, p.id, 'Court verdict: GUILTY of {c}. Prison for {d} days. You keep your job and studies, but you are not paid while inside.', { c: k.crime, d: k.jailD || 15 }, 'law'); news(s, k.country, '{n} jailed {d} days for refusing to leave relatives\' home', { n: p.name, d: k.jailD || 15 }, 'law'); }
+  }
+  // a short sentence: the job and studies are kept
+  function famJail(s, p, d) { p.jail = d; p.quiz = null; p.status = 'prison'; if (p.job) { const o = s.orgs[p.job.orgId]; if (o) o.owners.forEach((x) => { if (x !== p.id) note(s, x, '{n}, who works at {o}, is in prison for {d} days and cannot work.', { n: p.name, o: o.name, d }, 'biz'); }); } }
+  function fam413View(s, p) {
+    const F = p.fam; if (!F || p.home !== 'family' || F.since == null) return F && F.ban && s.day < F.ban ? { ban: F.ban } : null;
+    return { since: F.since, days: s.day - F.since, t: Math.round(F.t || 0), ask: F.ask ? { amt: F.ask.amt, due: F.ask.due } : null, warn: F.warn || null, framed: F.framed || null, grace: FAM_GRACE, last: F.last && s.day - F.last.d < 10 ? F.last : null, rentRoom: r0(HOUSE.room.rent * s.countries[p.country].cpi / 100 * 1.1) };
+  }
+  // what a player sees about education: pay scale, discounts and next steps after graduating
+  function me413(s, p, c) {
+    const C = s.countries[c]; const scale = [1, 2, 3, 4].map((l) => mktWage(C, l)); const pub = [1, 2, 3, 4].map((l) => publicWage(s, c, l, 2));
+    const disc = {}; Object.keys(IND).forEach((k) => { const d = profDisc(p, k); if (d.d > 0) disc[k] = { d: d.d, fee: d.fee, lv: d.lv, f: d.f }; });
+    const aw = (p.edu.awards || []).slice().sort((a, b) => b.day - a.day)[0]; let career = null;
+    if (aw && !(p.study && !p.study.part) && (!p.job || (FIRM_ROLES[p.job.role] || {}).kind !== 'prof' && !p.job.inst || s.day - aw.day < 30)) {
+      const lv = p.edu.level, f = p.edu.field;
+      const jobs = Object.values(s.jobs).filter((j) => j.open && j.country === c && j.kind === 'prof' && (j.minLevel || 0) <= lv && (j.field === f || (s.orgs[j.orgId] && (fitOf(s.orgs[j.orgId])[f] || 0) >= 0.8))).sort((a, b) => { const ia = (s.orgs[a.orgId] || {}).kind === 'inst' ? 1 : 0, ib = (s.orgs[b.orgId] || {}).kind === 'inst' ? 1 : 0; return ia - ib || Math.abs((a.minLevel || 1) - lv) - Math.abs((b.minLevel || 1) - lv) || b.wage - a.wage; }).slice(0, 5)
+        .map((j) => ({ id: j.id, title: j.title, org: (s.orgs[j.orgId] || {}).name, wage: Math.max(j.wage, eduFloor(s, p, c)), applied: p.apps.some((id) => s.apps[id] && s.apps[id].jobId === j.id && s.apps[id].status === 'pending') }));
+      const inds = Object.keys(disc).sort((a, b) => disc[b].d - disc[a].d).slice(0, 4);
+      career = { lv, f, cls: aw.cls, jobs, inds, next: lv < 4 ? lv + 1 : null, scholar: p.scholarFor || null, floor: eduFloor(s, p, c) };
+    }
+    return { scale, pub, disc, career, scholar: p.scholarFor || null, fam: fam413View(s, p) };
+  }
   function aiDaily(s) {
     let due = false; Object.values(s.players).forEach((p) => { if (p.isBot && !p.removed && p.aiUntil > 0 && s.day >= p.aiUntil) due = true; });
     if (!due) return;
@@ -2938,25 +3057,67 @@
     const wage = Math.max(C.labour.minWage, R.kind === 'prof' ? mktWage(C, 2) : r0(C.labour.minWage * 1.2 / 1000) * 1000);
     if (!Object.values(s.jobs).some((j) => j.orgId === o.id && j.open && j.role === role)) { const jid = nid(s, 'j'); s.jobs[jid] = { id: jid, orgId: o.id, country: o.country, role, kind: R.kind, title: roleTitle(o, role), wage, minLevel: R.kind === 'prof' ? 2 : 0, field: R.field || null, slots: 1, open: true, day: s.day }; if (s._joI && s._joI.d === s.day) s._joI.m[o.id] = 1; }
     if (p.isBot) return ok('Vacancy advertised');
-    s.aiReqs = s.aiReqs || {}; if (Object.values(s.aiReqs).some((x) => x.orgId === o.id && x.role === role && x.status === 'pending')) return no('You already asked the administrator for this post.');
-    const id = nid(s, 'ar'); s.aiReqs[id] = { id, orgId: o.id, role, by: p.id, day: s.day, wage, status: 'pending', country: o.country };
+    s.aiReqs = s.aiReqs || {}; if (Object.values(s.aiReqs).some((x) => x.orgId === o.id && x.role === role && x.status === 'pending')) return no('You already asked for an AI worker for this post.');
+    const auto = aiAuto(s); const id = nid(s, 'ar'); s.aiReqs[id] = { id, orgId: o.id, role, by: p.id, day: s.day, due: s.day + AI_WAIT, wage, status: 'pending', country: o.country, approved: auto };
     log(s, o.country, p.name, 'asked for an AI {t} at {o}', { t: roleTitle(o, role), o: o.name });
-    return ok('The vacancy for {t} is advertised to the players. Because no qualified player may apply, your request for an AI {t} was sent to the administrator, who decides.', { t: roleTitle(o, role) });
+    if (auto) return ok('The post of {t} is advertised to the players for 3 days. If no player is hired by {d}, an AI {t} accepts and starts work at once.', { t: roleTitle(o, role), d: { day: s.day + AI_WAIT } });
+    return ok('The post of {t} is advertised to the players for 3 days. The administrator must approve the AI {t}; once approved, it starts on {d} if no player has been hired.', { t: roleTitle(o, role), d: { day: s.day + AI_WAIT } });
+  }
+  const AI_WAIT = 3; // days a request for an AI worker waits for a real player
+  const isDemo = (s) => !!(s.cfg.demo || s.name === 'DEMO');
+  const aiAuto = (s) => isDemo(s) || !!s.cfg.aiAuto;
+  // start the AI worker a request asked for (the request is approved and no player was hired)
+  function hireAIReq(s, r) {
+    const o = s.orgs[r.orgId]; const R = FIRM_ROLES[r.role]; const a = r.params || {};
+    if (!o || !o.open) { r.status = 'closed'; return false; }
+    if (o.staff.length >= 5) { r.status = 'rejected'; o.owners.forEach((id) => note(s, id, 'No AI {t} could start at {o}: the company already has 5 employees.', { t: roleTitle(o, r.role), o: o.name }, 'biz')); return false; }
+    const C = s.countries[o.country]; const lvD = R.kind === 'prof' ? (r.role === 'manager' ? '3' : '2') : 'csee';
+    const q = makeAI(s, o.country, { level: a.level != null && a.level !== '' ? a.level : lvD, field: a.field || R.field || Object.keys(fitOf(o))[0], cash: a.cash != null && a.cash !== '' ? a.cash : 600000, until: a.until });
+    q.plan = 'work'; q.integrity = 0.6 + rng(s) * 0.4; q.keen = true;
+    const wage = a.wage != null && a.wage !== '' ? Math.max(C.labour.minWage, num(a.wage)) : r.wage;
+    let j = Object.values(s.jobs).find((x) => x.orgId === o.id && x.open && x.role === r.role);
+    if (!j) { const jid = nid(s, 'j'); j = s.jobs[jid] = { id: jid, orgId: o.id, country: o.country, role: r.role, kind: R.kind, title: roleTitle(o, r.role), wage, minLevel: 0, field: R.field || null, slots: 1, open: true, day: s.day }; }
+    j.wage = wage; const aid = nid(s, 'a'); s.apps[aid] = { id: aid, jobId: j.id, pid: q.id, day: s.day, interview: 0.7, status: 'pending' }; q.apps.push(aid);
+    if (!hireApp(s, s.apps[aid])) { r.status = 'rejected'; return false; }
+    const e = o.staff.find((x) => x.pid === q.id); if (e && r.role === 'manager') e.keen = true;
+    if (r.role === 'manager' && a.autoRun) o.autoRun = true;
+    r.status = 'approved'; r.hired = q.id; r.start = s.day; s._joI = null;
+    o.owners.forEach((id) => note(s, id, 'No player took the post, so {n} ({q}), an AI {t}, accepted and started work at {o} today at {x}/month.', { t: roleTitle(o, r.role), o: o.name, n: q.name, q: qualLabel(q), x: money((q.job || {}).wage || wage) }, 'biz', { tab: 'biz' }));
+    log(s, o.country, q.name, 'started as AI {t} at {o}', { t: roleTitle(o, r.role), o: o.name });
+    return true;
   }
   function aiDecide(s, a) {
     const r = (s.aiReqs || {})[a.id]; if (!r || r.status !== 'pending') return no('This request was already handled.'); const o = s.orgs[r.orgId];
     if (!a.accept || !o || !o.open) { r.status = 'rejected'; if (o) o.owners.forEach((id) => note(s, id, 'The administrator did not allow an AI {t} at {o}. Hire a player from the applicants.', { t: roleTitle(o, r.role), o: o.name }, 'biz')); return ok('Request rejected'); }
     if (o.staff.length >= 5) { r.status = 'rejected'; return no('The company already has 5 employees.'); }
-    const R = FIRM_ROLES[r.role]; const q = makeAI(s, o.country, { level: a.level != null && a.level !== '' ? a.level : (R.kind === 'prof' ? '2' : 'csee'), field: a.field || R.field || Object.keys(fitOf(o))[0], cash: a.cash != null && a.cash !== '' ? a.cash : 600000, until: a.until });
-    q.plan = 'work'; q.integrity = 0.6 + rng(s) * 0.4;
-    const wage = a.wage != null && a.wage !== '' ? Math.max(s.countries[o.country].labour.minWage, num(a.wage)) : r.wage;
-    let j = Object.values(s.jobs).find((x) => x.orgId === o.id && x.open && x.role === r.role);
-    if (!j) { const jid = nid(s, 'j'); j = s.jobs[jid] = { id: jid, orgId: o.id, country: o.country, role: r.role, kind: R.kind, title: roleTitle(o, r.role), wage, minLevel: 0, field: R.field || null, slots: 1, open: true, day: s.day }; }
-    j.wage = wage; const aid = nid(s, 'a'); s.apps[aid] = { id: aid, jobId: j.id, pid: q.id, day: s.day, interview: 0.7, status: 'pending' }; q.apps.push(aid);
-    if (!hireApp(s, s.apps[aid])) { r.status = 'rejected'; return no('Could not hire'); }
-    if (r.role === 'manager' && a.autoRun) o.autoRun = true;
-    r.status = 'approved'; o.owners.forEach((id) => note(s, id, 'The administrator approved an AI {t} for {o}: {n} ({q}) at {x}/month.', { t: roleTitle(o, r.role), o: o.name, n: q.name, q: qualLabel(q), x: money(wage) }, 'biz'));
-    return ok('AI worker hired');
+    r.approved = true; r.params = { level: a.level, field: a.field, cash: a.cash, wage: a.wage, until: a.until, autoRun: a.autoRun };
+    if (a.now || s.day >= r.due) { if (!hireAIReq(s, r)) return no('Could not hire'); return ok('AI worker hired'); }
+    o.owners.forEach((id) => note(s, id, 'The administrator approved an AI {t} for {o}. Players can still apply until {d}; if none is hired by then, the AI {t} starts work.', { t: roleTitle(o, r.role), o: o.name, d: { day: r.due } }, 'biz'));
+    return ok('Approved. The AI worker starts on {d} unless a player is hired first.', { d: { day: r.due } });
+  }
+  // requests for AI workers wait 3 days for a real player; then an approved AI worker accepts and starts
+  function aiReqDaily(s) {
+    Object.values(s.aiReqs || {}).forEach((r) => {
+      if (r.status !== 'pending') return; const o = s.orgs[r.orgId];
+      if (!o || !o.open) { r.status = 'closed'; return; }
+      if (r.due == null) r.due = r.day + AI_WAIT;
+      if (aiAuto(s)) r.approved = true;
+      const filled = o.staff.some((e) => e.role === r.role && s.players[e.pid] && !s.players[e.pid].isBot);
+      if (filled) { r.status = 'filled'; o.owners.forEach((id) => note(s, id, 'A player now holds the post of {t} at {o}, so no AI worker is needed.', { t: roleTitle(o, r.role), o: o.name }, 'biz')); return; }
+      if (s.day < r.due) return;
+      const j = Object.values(s.jobs).find((x) => x.orgId === o.id && x.open && x.role === r.role);
+      const humans = j ? Object.values(s.apps).filter((ap) => ap.jobId === j.id && ap.status === 'pending' && s.players[ap.pid] && !s.players[ap.pid].isBot) : [];
+      if (humans.length && !r.ext) { r.ext = 1; r.due = s.day + 2; o.owners.forEach((id) => note(s, id, '{n} player(s) applied for {t} at {o}. Hire one in the business page within 2 days, or the AI {t} starts work.', { n: humans.length, t: roleTitle(o, r.role), o: o.name }, 'biz', { tab: 'biz' })); return; }
+      if (r.approved) { hireAIReq(s, r); return; }
+      if (!r.told) { r.told = 1; o.owners.forEach((id) => note(s, id, 'No player applied for {t} at {o}. The AI {t} starts as soon as the administrator approves.', { t: roleTitle(o, r.role), o: o.name }, 'biz')); }
+    });
+    // a vacancy at a human-owned company with no applicants for 3 days: suggest an AI worker
+    if (s.day % 1 === 0) Object.values(s.jobs).forEach((j) => {
+      if (!j.open || j.aiHint || s.day - j.day < AI_WAIT) return; const o = s.orgs[j.orgId]; if (!o || !o.open || o.kind === 'inst' || o.system) return;
+      const hs = humansOf(s, o); if (!hs.length) return; if (Object.values(s.aiReqs || {}).some((r) => r.orgId === o.id && r.role === j.role && r.status === 'pending')) { j.aiHint = 1; return; }
+      if (Object.values(s.apps).some((ap) => ap.jobId === j.id && ap.status === 'pending')) return;
+      j.aiHint = 1; hs.forEach((id) => note(s, id, 'Nobody has applied for {t} at {o} in 3 days. In the business page you can ask for an AI worker instead.', { t: j.title, o: o.name }, 'biz', { tab: 'biz' }));
+    });
   }
   // ---- daily records: highest and lowest net worth
   // companies owned only by AI citizens answer requests to invest: they accept a fair price for an equal share of the owners' rights
@@ -3175,9 +3336,14 @@
     answerMoneyReq(s, p, a) {
       const r = (s.moneyReqs || {})[a.id]; if (!r || r.status !== 'pending') return no('This request was already handled.'); const o = s.orgs[r.orgId]; if (!o || !o.owners.includes(p.id)) return no('Not allowed');
       if (!a.accept) { r.status = 'refused'; return ok('You refused. The manager must manage with the cash the company has; unpaid salaries can still take it to court.'); }
-      const x = a.amount != null && a.amount !== '' ? Math.min(num(a.amount), r.amount * 3) : r.amount; if (!(x > 0)) return no('Enter an amount.'); const paid = pay(s, p, x); if (paid < x - 1) { p.cash += paid; return no('Not enough money: you need {x}.', { x: money(x) }); }
-      o.cash += paid * xr(s, p.country, o.country); o.capIn = (o.capIn || 0) + paid; spend(p, 'money for my company', paid); r.status = 'paid'; r.paid = r0(paid);
-      const m = s.players[r.by]; if (m) note(s, m.id, '{n} sent {x} to {o}.', { n: p.name, x: money(paid), o: o.name }, 'biz'); return ok('You sent {x} to {o}.', { x: money(paid), o: o.name });
+      const x = a.amount != null && a.amount !== '' ? num(a.amount) : r.amount; if (!(x > 0)) return no('Enter an amount.');
+      const src = String(a.from || 'wallet'); let paid = 0, fromTxt = '';
+      if (src === 'wallet') { if (p.cash < x) return no('Your wallet has only {x}. Choose your bank or another business.', { x: money(p.cash) }); p.cash -= x; paid = x; fromTxt = 'your wallet'; spend(p, 'money for my company', paid); }
+      else if (src === 'bank') { if (p.deposit < x) return no('Your bank savings are only {x}.', { x: money(p.deposit) }); const b = s.orgs[p.bankId]; p.deposit -= x; if (b) b.cash -= x; bankTx(s, p, x, 'To {o}', { o: o.name }, 'out'); paid = x; fromTxt = 'your bank savings'; spend(p, 'money for my company', paid); }
+      else if (src.startsWith('org:')) { const g = s.orgs[src.slice(4)]; if (!g || !g.open || g.id === o.id || !g.owners.includes(p.id) || g.kind === 'inst') return no('Choose one of your other businesses'); const need2 = x * xr(s, p.country, g.country); if (g.cash < need2) return no('{g} has only {x} in cash.', { g: g.name, x: money(g.cash) }); g.cash -= need2; g.capOut = (g.capOut || 0) + need2; paid = x; fromTxt = g.name; }
+      else return no('Choose where the money comes from');
+      o.cash += paid * xr(s, p.country, o.country); o.capIn = (o.capIn || 0) + paid; r.status = 'paid'; r.paid = r0(paid);
+      const m = s.players[r.by]; if (m) note(s, m.id, '{n} sent {x} to {o}.', { n: p.name, x: money(paid), o: o.name }, 'biz'); return ok('You sent {x} to {o} from {f}.', { x: money(paid), o: o.name, f: fromTxt });
     },
     instPolicy(s, p, a) {
       const cats = policyCats(s, p); if (!cats.includes(a.cat)) return no('Only the heads of the right institution can introduce this policy.');
@@ -3194,6 +3360,18 @@
   Object.assign(ACTIONS, NEW46);
   // school enrolment: pupils stop working unless they agree to half pay
   ['sitPSLE', 'enrolSecondary'].forEach((k) => { const f = ACTIONS[k]; ACTIONS[k] = (s, p, a, C) => { const r = f(s, p, a, C); if (r.ok && !p.isBot) { if (a.halfPay) p.halfPay = true; else if (p.job || p.cj) { p.halfPay = false; if (p.job) release(s, p.id, null); if (p.cj && cjList(s)[p.cj]) { cjList(s)[p.cj].worker = null; p.cj = null; s._cjI = null; } r.msg += ' ' + 'You left your work for school. The government pays your daily costs while you study.'; } } return r; }; });
+  // 4.13 relatives: a contribution answer; no return during a ban; banks want a fixed address
+  ACTIONS.famAnswer = (s, p, a) => {
+    const F = p.fam; if (!F || !F.ask) return no('Your relatives are not asking for anything now.');
+    const amt = F.ask.amt; F.ask = null;
+    if (a.pay) { const paid = pay(s, p, amt); if (paid < amt - 1) { F.t = clamp(F.t + 8, 0, 100); return ok('You could give only {x}. Your relatives grumble.', { x: money(paid) }); } spend(p, 'family', paid); p.givenFam = (p.givenFam || 0) + paid; demandAdd(s, p.country, 'food', paid * 0.6); demandAdd(s, p.country, 'energy', paid * 0.2); demandAdd(s, p.country, 'water', paid * 0.2); F.t = clamp(F.t - 20, 0, 100); F.paidN = (F.paidN || 0) + 1; return ok('You gave your relatives {x}. The house is calmer, but they still expect you to move out soon.', { x: money(paid) }); }
+    F.t = clamp(F.t + 15, 0, 100); p.wellbeing = clamp(p.wellbeing - 4, 0, 100); return ok('You refused. Your relatives are angry and talk about you behind your back.');
+  };
+  { const f = ACTIONS.chooseHome; ACTIONS.chooseHome = (s, p, a, C) => { if (a.houseId === 'family' && p.fam && p.fam.ban && s.day < p.fam.ban && p.home !== 'family') return no('Your relatives will not take you back before {d}. Rent a room or build a house.', { d: { day: p.fam.ban } }); return f(s, p, a, C); }; }
+  { const f = ACTIONS.applyLoan; ACTIONS.applyLoan = (s, p, a, C) => { const F = p.fam; if (!p.isBot && p.home === 'family' && F && F.since != null && s.day - F.since > 3 * MONTH && num(a.amount) > 2e6 * C.cpi / 100) return no('Banks lend large amounts only to people with a fixed address. You have lived on your relatives\' floor for months: rent or build a house first.'); return f(s, p, a, C); }; }
+  // professional posts pay at least the pay scale for the education they ask for
+  { const f = ACTIONS.postJob; ACTIONS.postJob = (s, p, a, C) => { const had = new Set(Object.keys(s.jobs)); const r = f(s, p, a, C); if (!r.ok) return r; const j = Object.values(s.jobs).find((x) => !had.has(x.id));
+    if (j && j.kind === 'prof') { const fl = mktWage(C, Math.max(1, j.minLevel || 1)); if (j.wage < fl) { j.wage = fl; return ok('Vacancy advertised. The salary was raised to the pay scale for a {l}: {x}/month.', { l: LEVELS[Math.max(1, j.minLevel || 1)], x: money(fl) }); } } return r; }; }
   // study application: stipend and tuition loan the student asks the government for
   { const f = ACTIONS.applyStudy; ACTIONS.applyStudy = (s, p, a, C) => { const r = f(s, p, a, C); if (r.ok && p.applied) { const mw = s.countries[p.country].labour.minWage; if (a.heslb) { p.applied.stipend = a.stipend != null && a.stipend !== '' ? clamp(num(a.stipend), 0, r0(mw * 1.5)) : null; p.applied.tLoan = a.tuitionLoan != null && a.tuitionLoan !== '' ? num(a.tuitionLoan) : null; } } return r; }; }
   // fire: salaries owed must be paid first
@@ -3319,7 +3497,7 @@
       perf: o.fs ? { last: true, rev: o.fs.rev, inputs: o.fs.inputs - (o.fs.over || 0), over: o.fs.over || 0, wages: o.fs.wages, interest: o.fs.interest, dep: o.fs.dep, tax: o.fs.tax, profit: o.fs.profit, net: o.fs.net } : { last: false, rev: r0(o.revM), inputs: r0((o.inputsM || 0) - (o.overM || 0)), over: r0(o.overM || 0), wages: r0(o.wagesM || 0), interest: r0(o.interestM || 0), dep: 0, tax: 0, profit: r0(o.revM - (o.inputsM || 0) - (o.wagesM || 0) - (o.interestM || 0)), net: r0(o.revM - (o.inputsM || 0) - (o.wagesM || 0) - (o.interestM || 0)) },
       cjPosts: Object.values(cjList(s)).filter((j) => j.org === o.id && j.open).map((j) => cjPub(s, j)),
       autoRun: !!o.autoRun, mgrPow: o.mgrPow ? { mode: o.mgrPow.mode, perms: o.mgrPow.perms, maxStaff: o.mgrPow.maxStaff, maxCasual: o.mgrPow.maxCasual, salesGoal: o.mgrPow.salesGoal, prodGoal: o.mgrPow.prodGoal, profitTarget: o.mgrPow.profitTarget, missed: o.mgrPow.missed || 0, hist: (o.mgrPow.hist || []).slice(-6), last: o.mgrPow.last || null, pend: !!o.mgrPow.pend, sofar: o.mgrPM || null } : null, mgrKeen: !!(o.staff.find((e) => e.role === 'manager') || {}).keen, ownerShare: o.ownerShare != null ? o.ownerShare : 50, nextCosts: o.system ? 0 : nextMonthCosts(s, o), manager: (mgrOf(s, o) || {}).name || null, mgrLast: o.mgrLast || null, mgrJob: Object.values(s.jobs).some((j) => j.orgId === o.id && j.open && j.role === 'manager'), age: s.day - (o.createdDay || 0), ownerIds: o.owners.slice(), staff: o.staff.map((e) => { const q = s.players[e.pid] || { edu: { awards: [], level: 0 } }; return { pid: e.pid, name: q.name, role: e.role, title: o.kind === 'inst' ? INST[o.inst].roles[e.role].t : (q.job || {}).title, wage: e.wage, qual: qualLabel(q), fit: +competence(q, fit).toFixed(2), arrears: e.arrears || 0, owed: r0(e.owed || 0), roles: o.kind === 'inst' ? [] : rolesOf(e), health: r0(q.health || 0), hoursFree: q.isBot ? 0 : hourPlan(s, q).free }; }),
-      posts: o.kind === 'inst' ? null : ((m) => Object.keys(FIRM_ROLES).map((r) => ({ r, title: roleTitle(o, r), hours: ROLE_H[r], core: CORE.includes(r), kind: FIRM_ROLES[r].kind, holders: m[r].map((x) => ({ pid: x.pid, name: (s.players[x.pid] || {}).name, self: x.self, active: !!activeHolder(s, o, x.pid) })), vacancy: (ix ? (ix.jobsByOrg[o.id] || []) : Object.values(s.jobs).filter((j) => j.orgId === o.id && j.open)).some((j) => j.open && j.role === r), aiReq: Object.values(s.aiReqs || {}).some((x) => x.orgId === o.id && x.role === r && x.status === 'pending') })))(postsOf(s, o)), core: o.kind === 'inst' ? 3 : (o._cf = coreFilled(s, o)), eff: o.kind === 'inst' ? 1 : EFF[o._cf], autoSalary: !!o.autoSalary, owedTotal: r0(o.staff.reduce((t, e) => t + (e.owed || 0), 0)), cum: { rev: r0(o.cumRev || 0), net: r0(o.cumNet || 0), months: o.months || 0 }, capIn: r0(o.capIn || 0), divPaid: r0(o.divPaid || 0), result: o.kind === 'inst' || o.system ? 0 : orgResult(s, o),
+      posts: o.kind === 'inst' ? null : ((m) => Object.keys(FIRM_ROLES).map((r) => ({ r, title: roleTitle(o, r), hours: ROLE_H[r], core: CORE.includes(r), kind: FIRM_ROLES[r].kind, holders: m[r].map((x) => ({ pid: x.pid, name: (s.players[x.pid] || {}).name, self: x.self, active: !!activeHolder(s, o, x.pid) })), vacancy: (ix ? (ix.jobsByOrg[o.id] || []) : Object.values(s.jobs).filter((j) => j.orgId === o.id && j.open)).some((j) => j.open && j.role === r), aiReq: Object.values(s.aiReqs || {}).some((x) => x.orgId === o.id && x.role === r && x.status === 'pending'), aiInfo: ((x) => (x ? { due: x.due != null ? x.due : x.day + AI_WAIT, approved: !!x.approved || aiAuto(s) } : null))(Object.values(s.aiReqs || {}).find((x) => x.orgId === o.id && x.role === r && x.status === 'pending')) })))(postsOf(s, o)), core: o.kind === 'inst' ? 3 : (o._cf = coreFilled(s, o)), eff: o.kind === 'inst' ? 1 : EFF[o._cf], autoSalary: !!o.autoSalary, owedTotal: r0(o.staff.reduce((t, e) => t + (e.owed || 0), 0)), cum: { rev: r0(o.cumRev || 0), net: r0(o.cumNet || 0), months: o.months || 0 }, capIn: r0(o.capIn || 0), divPaid: r0(o.divPaid || 0), result: o.kind === 'inst' || o.system ? 0 : orgResult(s, o),
       jobs: (ix ? (ix.jobsByOrg[o.id] || []) : Object.values(s.jobs).filter((j) => j.orgId === o.id && j.open)),
       applicants: (ix ? (ix.appsByOrg[o.id] || []) : Object.values(s.apps).filter((a) => a.status === 'pending' && s.jobs[a.jobId] && s.jobs[a.jobId].orgId === o.id)).map((a) => { const q = s.players[a.pid]; const j = s.jobs[a.jobId]; return { appId: a.id, job: j.title, name: q.name, qual: qualLabel(q), msg: a.msg || null, gradeA: !!a.gradeA, gpa: q.edu.gpa == null ? null : r0(q.edu.gpa * 100), interview: a.interview == null ? null : r0(a.interview * 100), fit: +competence(q, fit).toFixed(2), experience: Math.floor(q.experience / MONTH), record: q.record.length, citizen: q.citizen === o.country }; }),
       joinRequests: o.joinRequests.map((r) => ({ pid: r.pid, name: (s.players[r.pid] || {}).name, capital: r.capital })),
@@ -3417,7 +3595,7 @@
         cjPosts: Object.values(cjList(s)).filter((j) => j.by === p.id && !j.org && j.open).map((j) => cjPub(s, j)),
         work: { last: p.lastWork || null, gigM: r0(p.earnGigM || 0), gigCommuteM: r0(p.gigCommuteM || 0), cjEarnM: r0(p.cjEarnM || 0), hist: (p.jobHist || []).slice(-8) }, healthPremium: p.healthPolicy && s.policies[p.healthPolicy] ? r0(s.policies[p.healthPolicy].premium || 0) : 0,
         healthQuotes: orgsOf(s, c, (o) => o.kind === 'insurer').reduce((acc, i) => ((acc[i.id] = healthQuote(i, p)), acc), {}), allowReset: !!s.cfg.allowReset, govRate: +(govRate(s, c) * 100).toFixed(2), late: after7(s), cs: cs(s), gradeA: gradeA(p, 0),
-        lives: (p.deaths || 0) + 1, deaths: p.deaths || 0, halfPay: !!p.halfPay, pupil: pupil(p), nwMax: r0(p.nwMax || 0), nwMin: r0(p.nwMin || 0), ownH: ownerHours(s, p), history: p.showHist ? historyView(s, p) : null, moneyReqs: Object.values(s.moneyReqs || {}).filter((r) => r.status === 'pending' && s.orgs[r.orgId] && s.orgs[r.orgId].owners.includes(p.id)).map((r) => ({ id: r.id, org: s.orgs[r.orgId].name, by: (s.players[r.by] || {}).name, amount: r.amount, day: r.day, due: r.due })), given: r0(p.given || 0), weights: scoreW(s).raw, dseLog: (p.dseLog || []).slice(-80).reverse(), dsePL: r0((p.dseLog || []).reduce((t, e) => t + (e.pl || 0), 0)), rank: cache.rank ? cache.rank[p.id] || null : null,
+        lives: (p.deaths || 0) + 1, deaths: p.deaths || 0, halfPay: !!p.halfPay, pupil: pupil(p), nwMax: r0(p.nwMax || 0), nwMin: r0(p.nwMin || 0), ownH: ownerHours(s, p), history: p.showHist ? historyView(s, p) : null, moneyReqs: Object.values(s.moneyReqs || {}).filter((r) => r.status === 'pending' && s.orgs[r.orgId] && s.orgs[r.orgId].owners.includes(p.id)).map((r) => ({ id: r.id, org: s.orgs[r.orgId].name, by: (s.players[r.by] || {}).name, amount: r.amount, day: r.day, due: r.due, others: p.owns.map((id) => s.orgs[id]).filter((g) => g && g.open && g.id !== r.orgId && g.kind !== 'inst').map((g) => ({ id: g.id, name: g.name, cash: r0(g.cash * xr(s, g.country, p.country)) })) })), given: r0(p.given || 0), weights: scoreW(s).raw, dseLog: (p.dseLog || []).slice(-80).reverse(), dsePL: r0((p.dseLog || []).reduce((t, e) => t + (e.pl || 0), 0)), rank: cache.rank ? cache.rank[p.id] || null : null,
         isAdmin: p.isAdmin, rest: p.rest ? { since: p.rest.since, until: p.rest.until } : null, restDays: p.restDays || 0, restPen: Math.round(restPenalty(s, p) * 100), gig: p.gig || 'vibarua', bizCovers: p.owns.reduce((t, id) => { const o = s.orgs[id]; return t + (o && o.open ? (o.bizPolicy && s.policies[o.bizPolicy] && s.policies[o.bizPolicy].active ? 1 : 0) + (o.biPolicy && s.policies[o.biPolicy] && s.policies[o.biPolicy].active ? 1 : 0) : 0); }, 0), dilemma: p.dilemma ? { id: p.dilemma.id, kind: p.dilemma.kind, t: p.dilemma.t, p: p.dilemma.p, opts: p.dilemma.opts, due: p.dilemma.due, org: p.dilemma.org } : null, decisions: p.decisions || 0,
       },
       final: s.phase === 'ended' && s.final ? finalFor(s, p) : null,
@@ -3425,7 +3603,7 @@
       country: cache[c].cv, others: s.cids.filter((x) => x !== c).map((x) => { const v = cache[x].cv; return { id: v.id, name: v.name, currency: v.currency, pop: v.pop, fx: v.fx, cpi: v.cpi, infl: v.infl, bot: { rate: v.bot.rate }, labour: v.labour ? { minWage: v.labour.minWage } : null, fiscal: { tariff: v.fiscal.tariff, vat: v.fiscal.vat, corp: v.fiscal.corp }, prices: v.prices, immig: v.immig, score: { total: v.score.total }, hist: v.hist.filter((h, i) => i % 2 === 0), shocks: v.shocks }; }),
       jobs: cache[c].jobs.map((j) => (p.apps.some((id) => s.apps[id] && s.apps[id].jobId === j.id) ? Object.assign({}, j, { applied: true }) : j)),
       firms: cache[c].firms, houses: cache[c].houses, svc: cache[c].svc, cjobs: cache[c].cjobs.filter((j) => j.byId !== p.id || j.org), soes: cache[c].soes, people: cache[c].people.concat(...s.cids.filter((x) => x !== c).map((x) => cache[x].people.slice(0, 40))).filter((q) => q.id !== p.id), translators: cache.translators, cases: (inst && (inst.inst === 'court' || inst.inst === 'police')) ? cache[c].cases : [],
-      msgs, world: cache.world, firmNames: s.cids.reduce((acc, cc) => { const m = {}; Object.keys(IND).forEach((k) => { const f = freeNames(s, k, cc); if (f.length) m[k] = f; }); acc[cc] = m; return acc; }, {}), v48: me48(s, p, c, cache), mr: mr48View(s, p),
+      msgs, world: cache.world, firmNames: s.cids.reduce((acc, cc) => { const m = {}; Object.keys(IND).forEach((k) => { const f = freeNames(s, k, cc); if (f.length) m[k] = f; }); acc[cc] = m; return acc; }, {}), v48: me48(s, p, c, cache), mr: mr48View(s, p), v413: me413(s, p, c),
     };
   }
   // what a player sees (and prints) when the simulation is over
@@ -3440,7 +3618,7 @@
     return {
       t: 'admin', clock: clock(s, now), id: s.id, title: s.title, name: s.name, cfg: s.cfg, cids: s.cids,
       countries: s.cids.reduce((a, c) => ((a[c] = Object.assign(countryView(s, c, 3000, true), { key: s.countries[c].key, ai: s.countries[c].ai, maxPlayers: s.countries[c].maxPlayers, cases: cache[c].cases })), a), {}),
-      aiReqs: Object.values(s.aiReqs || {}).filter((x) => x.status === 'pending').map((x) => { const o = s.orgs[x.orgId] || {}; return { id: x.id, org: o.name, country: x.country, role: x.role, title: o.ind ? roleTitle(o, x.role) : x.role, by: (s.players[x.by] || {}).name, wage: x.wage, day: x.day }; }), viewers: Object.values(s.viewers || {}).map((v) => ({ id: v.id, name: v.name, email: v.email, phone: v.phone, status: v.status, at: v.at })),
+      aiReqs: Object.values(s.aiReqs || {}).filter((x) => x.status === 'pending').map((x) => { const o = s.orgs[x.orgId] || {}; return { id: x.id, org: o.name, country: x.country, role: x.role, title: o.ind ? roleTitle(o, x.role) : x.role, by: (s.players[x.by] || {}).name, wage: x.wage, day: x.day, due: x.due != null ? x.due : x.day + AI_WAIT, approved: !!x.approved }; }), viewers: Object.values(s.viewers || {}).map((v) => ({ id: v.id, name: v.name, email: v.email, phone: v.phone, status: v.status, at: v.at })),
       players: Object.values(s.players).filter((p) => !p.removed).map((p) => ({ id: p.id, name: p.name, email: p.email, phone: p.phone, lang: p.lang, country: p.country, citizen: p.citizen, isBot: p.isBot, isAdmin: p.isAdmin, lives: (p.deaths || 0) + 1, nwMax: r0(p.nwMax || 0), nwMin: r0(p.nwMin || 0), aiUntil: p.aiUntil || 0, cash: r0(p.cash + p.deposit), wealth: r0(wealth(s, p, cache.ix)), role: roleLabel(s, p), qual: qualLabel(p), health: r0(p.health), wellbeing: r0(p.wellbeing), jail: p.jail, record: p.record.length, crimes: p.crimes.length })),
       orgs: Object.values(s.orgs).filter((o) => o.kind !== 'inst').map((o) => Object.assign(pubOrg(s, o), o.system ? {} : { fs: o.fs || null, fsHist: (o.fsHist || []).slice(-6), bs: balanceSheet(s, o), auditReports: o.auditReports || [], declared: o.declared, evaded: r0(o.evaded || 0), fake: !!o.fake, smuggle: o.smuggle > s.day, cash: r0(o.cash), lastProfitM: r0(o.lastProfitM || 0) })), audits: Object.values(s.audits).slice(-60).map((x) => ({ id: x.id, client: (s.orgs[x.client] || {}).name, auditor: (s.orgs[x.auditor] || {}).name, fee: x.fee, status: x.status, day: x.day, opinion: x.report ? x.report.opinion : null, filed: x.report ? x.report.filed : 0, signedBy: x.signedBy })), adminNotes: (s.adminNotes || []).filter((x) => !x.done).slice(0, 30), names: NM(s), log: s.log.slice(0, 200), invited: s.invited, world: cache.world,
       report: s.phase === 'ended' ? Object.assign({}, s.final, { dossiers: undefined }) : s.phase === 'lobby' ? null : report(s), msgs: s.msgs.slice(-80), adminPid: s.admin.pid, constants: CONST,
