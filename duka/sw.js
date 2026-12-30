@@ -1,0 +1,4 @@
+const V='duka-1798613732790',F=["./","index.html","background.html","app.js","background.js","chunk-chunk-4BEE4DME.js","chunk-chunk-F7Q2XBJO.js","chunk-chunk-HPA6E634.js","chunk-chunk-P745ULLT.js","chunk-esm-DUJAQM23.js","chunk-esm-KFKS66TI.js","chunk-esm-M5XDLUGX.js","chunk-jspdf.es.min-3AODIMCR.js","chunk-scan-UQI3FTBT.js","chunk-web-7SBEE3FS.js","chunk-web-AIZTEYCK.js","chunk-web-MPAOOPVI.js","manifest.webmanifest","style.css","icons/icon-192.png"];
+addEventListener('install',e=>e.waitUntil(caches.open(V).then(c=>c.addAll(F)).then(()=>skipWaiting())));
+addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==V).map(x=>caches.delete(x)))).then(()=>clients.claim())));
+addEventListener('fetch',e=>{if(e.request.method==='GET'&&new URL(e.request.url).origin===location.origin)e.respondWith(caches.match(e.request,{ignoreSearch:true}).then(r=>r||fetch(e.request)))});
